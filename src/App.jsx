@@ -43,6 +43,7 @@ const mockState = {
     size: "auto",
     recursive: true,
     autoRestart: true,
+    maxAttempts: 6,
     prompt:
       "Translate all readable text in the input image into Simplified Chinese. Preserve the original layout, style, colors, composition, and image quality. Only change the text content.",
     cpaEndpoint: ""
@@ -274,7 +275,17 @@ function App() {
               checked={Boolean(draft.autoRestart)}
               onChange={(event) => setDraft({ ...draft, autoRestart: event.target.checked })}
             />
-            失败后自动重试直到完成
+            临时错误自动重试
+          </label>
+          <label>
+            单图最多尝试次数
+            <input
+              type="number"
+              min="0"
+              max="50"
+              value={draft.maxAttempts ?? 6}
+              onChange={(event) => setDraft({ ...draft, maxAttempts: event.target.value })}
+            />
           </label>
           <label>
             图生图提示词
@@ -477,7 +488,8 @@ function toDraft(settings = {}) {
 function fromDraft(draft) {
   return {
     ...draft,
-    concurrency: Number(draft.concurrency) || 1
+    concurrency: Number(draft.concurrency) || 1,
+    maxAttempts: Number(draft.maxAttempts ?? 6)
   };
 }
 

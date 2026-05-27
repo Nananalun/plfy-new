@@ -41,6 +41,7 @@ function createDefaultState() {
       quality: "auto",
       recursive: true,
       autoRestart: true,
+      maxAttempts: 6,
       prompt:
         "Translate all readable text in the input image into Simplified Chinese. Preserve the original layout, style, colors, composition, and image quality. Only change the text content.",
       cpaEndpoint: "",
@@ -139,6 +140,7 @@ function registerIpc() {
         prompt: state.settings.prompt,
         outputFormat: state.settings.outputFormat,
         autoRestart: state.settings.autoRestart,
+        maxAttempts: state.settings.maxAttempts,
         total: files.length,
         completed: 0,
         failed: 0,
@@ -255,6 +257,7 @@ async function updateSettings(partial) {
       : state.settings.concurrency,
     requestTimeoutMs: Number(partial.requestTimeoutMs) || state.settings.requestTimeoutMs
   };
+  next.maxAttempts = normalizeMaxAttempts(partial.maxAttempts ?? state.settings.maxAttempts);
 
   if (!partial.apiKey && state.settings.apiKey) next.apiKey = state.settings.apiKey;
   if (!partial.cpaApiKey && state.settings.cpaApiKey) next.cpaApiKey = state.settings.cpaApiKey;
@@ -374,15 +377,20 @@ async function processFile(job, file) {
     file.completedAt = new Date().toISOString();
   } catch (error) {
     const canceled = controller.signal.aborted || job.status === "canceled";
+    const maxAttempts = normalizeMaxAttempts(job.maxAttempts ?? state.settings.maxAttempts);
+    const canRetry = shouldRetry(error);
+    const reachedLimit = maxAttempts > 0 && file.attempts >= maxAttempts;
     file.error = normalizeError(error);
 
     if (canceled) {
       file.status = "canceled";
-    } else if (job.autoRestart) {
+    } else if (job.autoRestart && canRetry && !reachedLimit) {
       file.status = "retry_wait";
       file.nextRunAt = Date.now() + retryDelay(file.attempts);
     } else {
       file.status = "failed";
+      if (reachedLimit) file.error = `${file.error}；已达到最多尝试次数 ${maxAttempts}`;
+      if (!canRetry) file.error = `${file.error}；该错误不会自动重试`;
     }
   } finally {
     activeControllers.delete(file.id);
@@ -427,7 +435,7 @@ async function createImageEdit(sourcePath, prompt, outputFormat, signal) {
 
     const data = await response.json().catch(async () => ({ error: { message: await response.text() } }));
     if (!response.ok) {
-      throw new Error(data?.error?.message || `${endpoint} failed with ${response.status}`);
+      throw new RequestError(data?.error?.message || `${endpoint} failed with ${response.status}`, response.status);
     }
 
     const b64 = data?.data?.[0]?.b64_json;
@@ -571,9 +579,35 @@ function retryDelay(attempts) {
   return Math.min(60000, 2000 * 2 ** Math.min(attempts - 1, 5));
 }
 
+function normalizeMaxAttempts(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return 6;
+  return Math.max(0, Math.min(50, Math.floor(number)));
+}
+
+function shouldRetry(error) {
+  if (error?.name === "AbortError") return true;
+  if (error instanceof RequestError) {
+    return error.status === 408 || error.status === 409 || error.status === 429 || error.status >= 500;
+  }
+
+  const message = normalizeError(error).toLowerCase();
+  if (message.includes("missing openai api key")) return false;
+  if (message.includes("did not include image data")) return false;
+  return true;
+}
+
 function normalizeError(error) {
   if (error?.name === "AbortError") return "Request canceled or timed out";
   return error?.message || String(error);
+}
+
+class RequestError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.name = "RequestError";
+    this.status = status;
+  }
 }
 
 function getMimeType(filePath) {
